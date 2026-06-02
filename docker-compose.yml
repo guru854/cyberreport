@@ -1,0 +1,102 @@
+# ============================================================
+# docker-compose.yml — ShieldPulse Full Stack
+# Runs: PostgreSQL, Backend API, ML Service, Frontend
+# ============================================================
+
+version: '3.9'
+
+services:
+  # ─── PostgreSQL Database ─────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: shieldpulse-db
+    environment:
+      POSTGRES_USER: shieldpulse
+      POSTGRES_PASSWORD: shieldpulse
+      POSTGRES_DB: shieldpulse
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shieldpulse -d shieldpulse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shieldpulse-net
+    restart: unless-stopped
+
+  # ─── Database Admin UI (dev only) ────────────────────────
+  adminer:
+    image: adminer:latest
+    container_name: shieldpulse-adminer
+    ports:
+      - "8080:8080"
+    networks:
+      - shieldpulse-net
+    profiles:
+      - dev
+
+  # ─── ML Microservice ─────────────────────────────────────
+  ml-service:
+    build:
+      context: ./ml-service
+      dockerfile: Dockerfile
+    container_name: shieldpulse-ml
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./ml-service/models:/app/models
+    networks:
+      - shieldpulse-net
+    restart: unless-stopped
+
+  # ─── Backend API ──────────────────────────────────────────
+  backend:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: shieldpulse-backend
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      DATABASE_URL: postgresql://shieldpulse:shieldpulse@db:5432/shieldpulse
+      JWT_SECRET: ${JWT_SECRET:-shieldpulse-dev-secret}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-shieldpulse-refresh-secret}
+      ML_SERVICE_URL: http://ml-service:8000
+      CORS_ORIGIN: http://localhost:80
+    ports:
+      - "5000:5000"
+    depends_on:
+      db:
+        condition: service_healthy
+      ml-service:
+        condition: service_started
+    volumes:
+      - uploads_data:/app/uploads
+    networks:
+      - shieldpulse-net
+    restart: unless-stopped
+
+  # ─── Frontend (Vite production build served by nginx) ────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: shieldpulse-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - shieldpulse-net
+    restart: unless-stopped
+
+networks:
+  shieldpulse-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  uploads_data:
