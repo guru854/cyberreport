@@ -1,0 +1,339 @@
+// ============================================================
+// schema.prisma — ShieldPulse Production Database Schema
+// PostgreSQL via Prisma ORM
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS (Removed for SQLite compatibility)
+// ─────────────────────────────────────────────
+
+// ─────────────────────────────────────────────
+// USERS & AUTH
+// ─────────────────────────────────────────────
+
+model User {
+  id              String    @id @default(uuid())
+  email           String    @unique
+  passwordHash    String
+  fullName        String
+  phone           String?
+  role            String    @default("CITIZEN")
+  isActive        Boolean   @default(true)
+  emailVerified   Boolean   @default(false)
+  avatarUrl       String?
+  badgeNumber     String?   // For police officers
+  department      String?   // For police officers
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime? // Soft delete
+
+  // Relations
+  reportedBy      CrimeReport[]        @relation("ReportedBy")
+  assignedTo      CrimeReport[]        @relation("AssignedTo")
+  verifiedBy      CrimeReport[]        @relation("VerifiedBy")
+  statusChanges   ReportStatusHistory[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+  refreshTokens   RefreshToken[]
+
+  @@index([email])
+  @@index([role])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+// ─────────────────────────────────────────────
+// CRIME CATEGORIES
+// ─────────────────────────────────────────────
+
+model CrimeCategory {
+  id               String          @id @default(uuid())
+  name             String          @unique
+  description      String?
+  icon             String?
+  defaultSeverity  String          @default("MEDIUM")
+  parentId         String?
+  parent           CrimeCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children         CrimeCategory[] @relation("CategoryHierarchy")
+  reports          CrimeReport[]
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@map("crime_categories")
+}
+
+// ─────────────────────────────────────────────
+// LOCATIONS & ZONES
+// ─────────────────────────────────────────────
+
+model Zone {
+  id          String   @id @default(uuid())
+  name        String
+  code        String   @unique
+  state       String
+  district    String?
+  latitude    Float
+  longitude   Float
+  radius      Float    @default(2.0)  // km
+  population  Int?
+  area        Float?   // sq km
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  reports     CrimeReport[]
+  alerts      Alert[]
+  predictions Prediction[]
+  patrols     PatrolUnit[]
+
+  @@index([state])
+  @@map("zones")
+}
+
+// ─────────────────────────────────────────────
+// CRIME REPORTS (CORE)
+// ─────────────────────────────────────────────
+
+model CrimeReport {
+  id              String       @id @default(uuid())
+  incidentId      String       @unique  // Human-readable: INC-MH-8820
+  title           String
+  description     String
+  categoryId      String
+  category        CrimeCategory @relation(fields: [categoryId], references: [id])
+  severity        String       @default("MEDIUM")
+  status          String       @default("PENDING")
+  incidentDate    DateTime
+  incidentTime    String?      // HH:MM format
+  
+  // Location
+  locationName    String
+  locationAddress String?
+  latitude        Float?
+  longitude       Float?
+  zipCode         String?
+  zoneId          String?
+  zone            Zone?        @relation(fields: [zoneId], references: [id])
+  
+  // Reporter
+  isAnonymous     Boolean      @default(false)
+  reporterId      String?
+  reporter        User?        @relation("ReportedBy", fields: [reporterId], references: [id])
+  contactName     String?
+  contactEmail    String?
+  contactPhone    String?
+  
+  // Assignment
+  assignedToId    String?
+  assignedTo      User?        @relation("AssignedTo", fields: [assignedToId], references: [id])
+  verifiedById    String?
+  verifiedBy      User?        @relation("VerifiedBy", fields: [verifiedById], references: [id])
+  verifiedAt      DateTime?
+  verificationNotes String?
+  
+  // Metadata
+  trackingToken   String       @unique @default(cuid()) // Public tracking token
+  ipAddress       String?
+  userAgent       String?
+  source          String?      @default("WEB") // WEB, MOBILE, AI_SCRAPER, API
+  
+  // Timestamps & soft delete
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  deletedAt       DateTime?
+
+  // Relations
+  media           ReportMedia[]
+  statusHistory   ReportStatusHistory[]
+  notifications   Notification[]
+
+  @@index([status])
+  @@index([severity])
+  @@index([categoryId])
+  @@index([zoneId])
+  @@index([reporterId])
+  @@index([incidentDate])
+  @@index([latitude, longitude])
+  @@index([createdAt])
+  @@index([trackingToken])
+  @@index([deletedAt])
+  @@map("crime_reports")
+}
+
+model ReportMedia {
+  id          String   @id @default(uuid())
+  reportId    String
+  report      CrimeReport @relation(fields: [reportId], references: [id])
+  fileName    String
+  originalName String
+  fileUrl     String
+  fileType    String   // image, video, document
+  mimeType    String
+  fileSize    Int      // bytes
+  createdAt   DateTime @default(now())
+
+  @@index([reportId])
+  @@map("report_media")
+}
+
+model ReportStatusHistory {
+  id          String       @id @default(uuid())
+  reportId    String
+  report      CrimeReport  @relation(fields: [reportId], references: [id])
+  oldStatus   String?
+  newStatus   String
+  changedById String?
+  changedBy   User?        @relation(fields: [changedById], references: [id])
+  reason      String?
+  notes       String?
+  createdAt   DateTime     @default(now())
+
+  @@index([reportId])
+  @@index([changedById])
+  @@map("report_status_history")
+}
+
+// ─────────────────────────────────────────────
+// PATROL UNITS
+// ─────────────────────────────────────────────
+
+model PatrolUnit {
+  id          String       @id @default(uuid())
+  unitId      String       @unique  // UNIT-MH-A7
+  name        String
+  type        String       // Patrol Car, SUV, K9 Unit, Motorcycle, Command Vehicle
+  officerName String
+  badgeNumber String?
+  status      String       @default("AVAILABLE")
+  currentZoneId String?
+  currentZone   Zone?      @relation(fields: [currentZoneId], references: [id])
+  latitude    Float?
+  longitude   Float?
+  dispatched  Boolean      @default(false)
+  state       String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([status])
+  @@index([state])
+  @@index([currentZoneId])
+  @@map("patrol_units")
+}
+
+// ─────────────────────────────────────────────
+// ALERTS
+// ─────────────────────────────────────────────
+
+model Alert {
+  id          String        @id @default(uuid())
+  title       String
+  message     String
+  severity    String        @default("WARNING")
+  zoneId      String?
+  zone        Zone?         @relation(fields: [zoneId], references: [id])
+  isActive    Boolean       @default(true)
+  expiresAt   DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([isActive])
+  @@index([zoneId])
+  @@index([expiresAt])
+  @@map("alerts")
+}
+
+// ─────────────────────────────────────────────
+// ML PREDICTIONS
+// ─────────────────────────────────────────────
+
+model Prediction {
+  id                  String   @id @default(uuid())
+  zoneId              String
+  zone                Zone     @relation(fields: [zoneId], references: [id])
+  riskScore           Float    // 0.0 - 1.0
+  riskLevel           String   // LOW, MEDIUM, HIGH, CRITICAL
+  confidence          Float    // 0.0 - 1.0
+  contributingFactors Json     // [{ factor, importance }]
+  features            Json     // Input features used
+  modelVersion        String
+  timeframe           String   // 24H, 7D, 30D
+  forecastDate        DateTime // When is this prediction for
+  disclaimer          String?
+  biasWarning         String?
+  createdAt           DateTime @default(now())
+
+  @@index([zoneId])
+  @@index([riskLevel])
+  @@index([forecastDate])
+  @@index([createdAt])
+  @@map("predictions")
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATIONS
+// ─────────────────────────────────────────────
+
+model Notification {
+  id          String           @id @default(uuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id])
+  type        String
+  title       String
+  message     String
+  isRead      Boolean          @default(false)
+  reportId    String?
+  report      CrimeReport?     @relation(fields: [reportId], references: [id])
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ─────────────────────────────────────────────
+// AUDIT LOGS
+// ─────────────────────────────────────────────
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id])
+  action      String   // CREATE_REPORT, UPDATE_STATUS, LOGIN, etc.
+  resource    String   // crime_reports, users, etc.
+  resourceId  String?
+  details     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([resource])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
